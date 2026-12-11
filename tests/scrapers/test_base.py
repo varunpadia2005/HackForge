@@ -61,6 +61,7 @@ class FakeScraper(Scraper[str, dict[str, object]]):
         invalid_items: set[str] | None = None,
         external_ids: dict[str, str] | None = None,
         prize_label: str = "Prize",
+        prize_amount: Decimal = Decimal("100"),
         listing_error: Exception | None = None,
         entered: threading.Event | None = None,
         release: threading.Event | None = None,
@@ -71,6 +72,7 @@ class FakeScraper(Scraper[str, dict[str, object]]):
         self.invalid_items = invalid_items or set()
         self.external_ids = external_ids or {}
         self.prize_label = prize_label
+        self.prize_amount = prize_amount
         self.listing_error = listing_error
         self.entered = entered
         self.release = release
@@ -91,7 +93,9 @@ class FakeScraper(Scraper[str, dict[str, object]]):
             "external_id": self.external_ids.get(item, item),
             "title": f"Hackathon {item}",
             "url": url,
-            "prizes": [{"label": self.prize_label, "amount_inr": Decimal("100"), "kind": "cash"}],
+            "prizes": [
+                {"label": self.prize_label, "amount_inr": self.prize_amount, "kind": "cash"}
+            ],
         }
 
     def normalize(self, raw: dict[str, object]) -> HackathonIn:
@@ -147,9 +151,9 @@ def test_failing_listing_records_failed_run_and_error(database: sessionmaker[Ses
             source_id(database),
             database,
         )
-    with pytest.raises(DataError, match="value too long"):
+    with pytest.raises(DataError, match="numeric field overflow"):
         run_scraper(
-            FakeScraper(["long-id"], external_ids={"long-id": "x" * 256}),
+            FakeScraper(["numeric-overflow"], prize_amount=Decimal("9999999999.999")),
             source_id(database),
             database,
         )
@@ -158,7 +162,7 @@ def test_failing_listing_records_failed_run_and_error(database: sessionmaker[Ses
         assert len(runs) == 2
         assert [run.status for run in runs] == ["failed", "failed"]
         assert "listing unavailable" in (runs[0].error_text or "")
-        assert "value too long" in (runs[1].error_text or "")
+        assert "numeric field overflow" in (runs[1].error_text or "")
         assert session.scalar(select(func.count()).select_from(Hackathon)) == 0
 
 
