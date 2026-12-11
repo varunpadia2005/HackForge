@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
@@ -14,7 +15,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from apps.api.app.config import get_settings
 from apps.api.app.db.models import Hackathon, HackathonPrize, ScraperRun, Source
-from apps.scrapers.base import HackathonIn, PrizeIn, Scraper, run_scraper
+from apps.scrapers.base import (
+    HackathonIn,
+    PrizeIn,
+    Scraper,
+    _release_advisory_lock,
+    run_scraper,
+)
 
 
 @pytest.fixture
@@ -151,12 +158,24 @@ def test_failing_listing_records_failed_run_and_error(database: sessionmaker[Ses
             source_id(database),
             database,
         )
+
+    class DatabaseOverflowScraper(FakeScraper):
+        def normalize(self, raw: dict[str, object]) -> HackathonIn:
+            return HackathonIn.model_construct(
+                external_id=str(raw["external_id"]),
+                title=str(raw["title"]),
+                url=str(raw["url"]),
+                prizes=[
+                    PrizeIn.model_construct(
+                        label="Overflow",
+                        amount_inr=Decimal("9999999999.999"),
+                        kind="cash",
+                    )
+                ],
+            )
+
     with pytest.raises(DataError, match="numeric field overflow"):
-        run_scraper(
-            FakeScraper(["numeric-overflow"], prize_amount=Decimal("9999999999.999")),
-            source_id(database),
-            database,
-        )
+        run_scraper(DatabaseOverflowScraper(["numeric-overflow"]), source_id(database), database)
     with database() as session:
         runs = session.scalars(select(ScraperRun).order_by(ScraperRun.id)).all()
         assert len(runs) == 2
@@ -238,6 +257,28 @@ def test_input_validation_matches_database_checks() -> None:
         HackathonIn.model_validate(
             {"external_id": "x", "title": "X", "url": "https://example.test", "source_id": 7}
         )
+
+
+def test_money_rounding_rejects_numeric_overflow() -> None:
+    with pytest.raises(ValidationError, match=r"amount_inr must be less than 10\*\*10"):
+        PrizeIn(label="Cash", amount_inr=Decimal("9999999999.999"), kind="cash")
+    with pytest.raises(ValidationError, match=r"entry_fee_inr must be less than 10\*\*10"):
+        HackathonIn(
+            external_id="event",
+            title="Event",
+            url="https://example.test",
+            entry_fee_inr=Decimal("9999999999.999"),
+        )
+
+
+def test_unlock_failure_invalidates_and_closes_lock_session() -> None:
+    lock_session = Mock(spec=Session)
+    lock_session.execute.side_effect = RuntimeError("connection lost")
+
+    _release_advisory_lock(lock_session, 123, 1, acquired=True)
+
+    lock_session.invalidate.assert_called_once_with()
+    lock_session.close.assert_called_once_with()
 
 
 def test_oversized_external_id_is_skipped_and_run_succeeds(

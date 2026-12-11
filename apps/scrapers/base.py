@@ -6,7 +6,7 @@ import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from hashlib import sha256
 from urllib.parse import urlsplit
 
@@ -43,6 +43,7 @@ class PrizeIn(BaseModel):
     @field_validator("amount_inr")
     @classmethod
     def nonnegative_amount(cls, value: Decimal | None) -> Decimal | None:
+        value = _round_money(value)
         if value is not None and value < 0:
             raise ValueError("amount_inr must be non-negative")
         if value is not None and value >= _NUMERIC_12_2_LIMIT:
@@ -123,6 +124,11 @@ class HackathonIn(BaseModel):
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             raise ValueError("url must be an absolute http or https URL")
         return value
+
+    @field_validator("entry_fee_inr")
+    @classmethod
+    def round_entry_fee(cls, value: Decimal | None) -> Decimal | None:
+        return _round_money(value)
 
     @field_validator("start_at", "end_at", "registration_deadline")
     @classmethod
@@ -275,23 +281,7 @@ def run_scraper[ListingT, DetailT](
                 )
         raise
     finally:
-        try:
-            if acquired:
-                lock_session.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
-                lock_session.commit()
-        except Exception:
-            logger.exception(
-                "Failed to release scraper source lock", extra={"source_id": source_id}
-            )
-            try:
-                lock_session.rollback()
-            except Exception:
-                logger.exception("Failed to rollback scraper lock session")
-        finally:
-            try:
-                lock_session.close()
-            except Exception:
-                logger.exception("Failed to close scraper lock session")
+        _release_advisory_lock(lock_session, lock_key, source_id, acquired=acquired)
 
 
 def _upsert_hackathon(
@@ -327,6 +317,32 @@ def _source_lock_key(source_id: int) -> int:
 
 def _truncate_errors(errors: list[str]) -> str:
     return "; ".join(errors)[:_ERROR_TEXT_LIMIT]
+
+
+def _round_money(value: Decimal | None) -> Decimal | None:
+    if value is not None:
+        return value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return None
+
+
+def _release_advisory_lock(
+    lock_session: Session, lock_key: int, source_id: int, *, acquired: bool
+) -> None:
+    try:
+        if acquired:
+            lock_session.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
+            lock_session.commit()
+    except Exception:
+        logger.exception("Failed to release scraper source lock", extra={"source_id": source_id})
+        try:
+            lock_session.invalidate()
+        except Exception:
+            logger.exception("Failed to invalidate scraper lock session")
+    finally:
+        try:
+            lock_session.close()
+        except Exception:
+            logger.exception("Failed to close scraper lock session")
 
 
 def _strip_nuls(value: object) -> object:
