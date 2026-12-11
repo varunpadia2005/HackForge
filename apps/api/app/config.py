@@ -8,6 +8,7 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     database_url: str = "postgresql+psycopg://localhost/hackforge"
     redis_url: str = "redis://localhost:6379/0"
+    scraper_user_agent: str = "HackForgeBot/1.0 (+https://github.com/varunpadia2005/HackForge)"
 
 
 def get_settings() -> Settings:
