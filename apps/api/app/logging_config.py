@@ -44,4 +44,3 @@ def configure_logging(level: str) -> None:
             "root": {"handlers": ["console"], "level": level.upper()},
         }
     )
-

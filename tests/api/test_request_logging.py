@@ -24,4 +24,3 @@ def test_missing_request_id_is_generated() -> None:
     response = TestClient(app).get("/health")
 
     assert response.headers["X-Request-ID"]
-
