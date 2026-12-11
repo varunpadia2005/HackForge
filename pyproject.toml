@@ -1,0 +1,49 @@
+[project]
+name = "hackforge"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "alembic==1.17.2",
+    "celery==5.6.1",
+    "fastapi==0.166.0",
+    "httpx==0.28.1",
+    "psycopg[binary]==3.3.2",
+    "pydantic==2.13.4",
+    "pydantic-settings==2.16.4",
+    "redis==7.1.0",
+    "sqlalchemy==2.0.52",
+    "uvicorn==0.40.0",
+]
+
+[dependency-groups]
+dev = [
+    "mypy==1.19.1",
+    "pre-commit==4.5.0",
+    "pytest==9.0.2",
+    "ruff==0.14.10",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["apps/api/app", "apps/worker"]
+
+[[tool.mypy.overrides]]
+module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+pythonpath = ["."]
+

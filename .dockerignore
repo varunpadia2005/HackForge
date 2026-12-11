@@ -1,0 +1,17 @@
+.git
+.env
+.venv
+.uv-cache
+.pre-commit-cache
+__pycache__
+*.py[cod]
+*.sqlite3
+.pytest_cache
+.mypy_cache
+.ruff_cache
+node_modules
+.next
+build
+dist
+*.tsbuildinfo
+
