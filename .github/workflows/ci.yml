@@ -57,7 +57,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          response="$(curl --retry 10 --retry-connrefused --retry-delay 2 -i http://localhost:8000/health)"
+          response="$(curl --retry 10 --retry-connrefused --retry-all-errors --retry-delay 2 -i http://localhost:8000/health)"
           printf '%s\n' "$response"
           grep -Eq '^HTTP/[0-9.]+ 200([[:space:]]|$)' <<<"$response"
           grep -Eiq '^X-Request-ID:[[:space:]]*[^[:space:]]+' <<<"$response"
