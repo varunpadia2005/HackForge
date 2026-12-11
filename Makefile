@@ -1,4 +1,4 @@
-.PHONY: up down test lint typecheck migrate
+.PHONY: up down test lint typecheck migrate openapi
 
 up:
 	docker compose up --build -d
@@ -20,4 +20,7 @@ typecheck:
 
 migrate:
 	uv run --locked alembic -c apps/api/alembic.ini upgrade head
+
+openapi:
+	uv run --locked python -m apps.api.scripts.export_openapi
 
