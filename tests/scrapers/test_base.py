@@ -125,6 +125,21 @@ def test_repeated_sync_upserts_one_hackathon_and_replaces_prizes(
         assert session.scalar(select(HackathonPrize.label)) == "Updated Prize"
 
 
+def test_duplicate_external_id_in_listing_counts_one_new_item(
+    database: sessionmaker[Session],
+) -> None:
+    run_id = run_scraper(
+        FakeScraper(["first", "second"], external_ids={"first": "same", "second": "same"}),
+        source_id(database),
+        database,
+    )
+
+    assert run_id is not None
+    assert run_status(database, run_id).items_new == 1
+    with database() as session:
+        assert session.scalar(select(func.count()).select_from(Hackathon)) == 1
+
+
 def test_failing_listing_records_failed_run_and_error(database: sessionmaker[Session]) -> None:
     with pytest.raises(RuntimeError, match="listing unavailable"):
         run_scraper(
@@ -154,6 +169,23 @@ def test_zero_item_listing_fails(database: sessionmaker[Session]) -> None:
         run = session.scalar(select(ScraperRun))
         assert run is not None and run.status == "failed"
         assert "returned 0 items" in (run.error_text or "")
+
+
+def test_stale_running_row_is_closed_by_next_run(database: sessionmaker[Session]) -> None:
+    source = source_id(database)
+    with database.begin() as session:
+        stale = ScraperRun(source_id=source)
+        session.add(stale)
+        session.flush()
+        stale_id = stale.id
+
+    next_id = run_scraper(FakeScraper(["event"]), source, database)
+
+    assert next_id is not None
+    stale_run = run_status(database, stale_id)
+    assert stale_run.status == "failed"
+    assert stale_run.error_text == "interrupted"
+    assert stale_run.finished_at is not None
 
 
 def test_bad_item_is_skipped_and_run_succeeds(database: sessionmaker[Session]) -> None:
@@ -202,6 +234,47 @@ def test_input_validation_matches_database_checks() -> None:
         HackathonIn.model_validate(
             {"external_id": "x", "title": "X", "url": "https://example.test", "source_id": 7}
         )
+
+
+def test_oversized_external_id_is_skipped_and_run_succeeds(
+    database: sessionmaker[Session],
+) -> None:
+    run_id = run_scraper(
+        FakeScraper(["too-long", "valid"], external_ids={"too-long": "x" * 256}),
+        source_id(database),
+        database,
+    )
+
+    assert run_id is not None
+    run = run_status(database, run_id)
+    assert run.status == "success"
+    assert run.items_new == 1
+    assert "external_id must be at most 255 characters" in (run.error_text or "")
+    with database() as session:
+        assert session.scalar(select(func.count()).select_from(Hackathon)) == 1
+
+
+def test_nul_characters_are_stripped_from_strings_and_nested_json() -> None:
+    hackathon = HackathonIn(
+        external_id="ev\x00ent",
+        title="Hack\x00athon",
+        url="https://example.test/e\x00vent",
+        description="A\x00B",
+        tracks={"na\x00me": ["va\x00lue"]},
+        sponsors={"group": [{"name": "Co\x00mpany"}]},
+        prizes=[
+            PrizeIn(label="Ca\x00sh", amount_inr=Decimal("1"), kind="cash", raw_text="R\x00aw")
+        ],
+    )
+
+    assert hackathon.external_id == "event"
+    assert hackathon.title == "Hackathon"
+    assert hackathon.url == "https://example.test/event"
+    assert hackathon.description == "AB"
+    assert hackathon.tracks == {"name": ["value"]}
+    assert hackathon.sponsors == {"group": [{"name": "Company"}]}
+    assert hackathon.prizes[0].label == "Cash"
+    assert hackathon.prizes[0].raw_text == "Raw"
 
 
 def test_overlapping_syncs_do_not_both_run(database: sessionmaker[Session]) -> None:

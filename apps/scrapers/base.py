@@ -27,6 +27,8 @@ from apps.scrapers.http import ScraperHttp
 
 logger = logging.getLogger(__name__)
 _ERROR_TEXT_LIMIT = 4000
+_INT32_MAX = 2**31 - 1
+_NUMERIC_12_2_LIMIT = Decimal(10**10)
 
 
 class PrizeIn(BaseModel):
@@ -43,7 +45,14 @@ class PrizeIn(BaseModel):
     def nonnegative_amount(cls, value: Decimal | None) -> Decimal | None:
         if value is not None and value < 0:
             raise ValueError("amount_inr must be non-negative")
+        if value is not None and value >= _NUMERIC_12_2_LIMIT:
+            raise ValueError("amount_inr must be less than 10**10")
         return value
+
+    @field_validator("label", "raw_text", mode="before")
+    @classmethod
+    def strip_nuls(cls, value: object) -> object:
+        return _strip_nuls(value)
 
 
 class HackathonIn(BaseModel):
@@ -71,6 +80,42 @@ class HackathonIn(BaseModel):
     winning_teams_count: int | None = None
     prizes: list[PrizeIn] = Field(default_factory=list)
 
+    @field_validator("external_id")
+    @classmethod
+    def valid_external_id(cls, value: str) -> str:
+        value = value.replace("\x00", "")
+        if not value.strip():
+            raise ValueError("external_id must not be empty")
+        if len(value) > 255:
+            raise ValueError("external_id must be at most 255 characters")
+        return value
+
+    @field_validator("title")
+    @classmethod
+    def nonempty_title(cls, value: str) -> str:
+        value = value.replace("\x00", "")
+        if not value.strip():
+            raise ValueError("title must not be empty")
+        return value
+
+    @field_validator(
+        "url",
+        "organizer",
+        "city",
+        "description",
+        "raw_hash",
+        "judging_criteria",
+        mode="before",
+    )
+    @classmethod
+    def strip_string_nuls(cls, value: object) -> object:
+        return _strip_nuls(value)
+
+    @field_validator("tracks", "sponsors", mode="before")
+    @classmethod
+    def strip_json_nuls(cls, value: object) -> object:
+        return _strip_nuls(value)
+
     @field_validator("url")
     @classmethod
     def require_http_url(cls, value: str) -> str:
@@ -90,6 +135,10 @@ class HackathonIn(BaseModel):
     def enforce_database_checks(self) -> HackathonIn:
         if self.team_min is not None and self.team_min < 1:
             raise ValueError("team_min must be at least 1")
+        for field_name in ("team_min", "team_max", "participants_count", "winning_teams_count"):
+            value = getattr(self, field_name)
+            if value is not None and value > _INT32_MAX:
+                raise ValueError(f"{field_name} must be at most {_INT32_MAX}")
         if (
             self.team_min is not None
             and self.team_max is not None
@@ -100,6 +149,8 @@ class HackathonIn(BaseModel):
             raise ValueError("end_at must be at or after start_at")
         if self.entry_fee_inr is not None and self.entry_fee_inr < 0:
             raise ValueError("entry_fee_inr must be non-negative")
+        if self.entry_fee_inr is not None and self.entry_fee_inr >= _NUMERIC_12_2_LIMIT:
+            raise ValueError("entry_fee_inr must be less than 10**10")
         for field_name in ("participants_count", "winning_teams_count"):
             value = getattr(self, field_name)
             if value is not None and value < 0:
@@ -137,22 +188,27 @@ def run_scraper[ListingT, DetailT](
 
     lock_key = _source_lock_key(source_id)
     lock_session = session_factory()
-    acquired = bool(
-        lock_session.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_key})
-    )
-    if not acquired:
-        lock_session.close()
-        logger.warning(
-            "Scraper sync skipped because source lock is held", extra={"source_id": source_id}
-        )
-        return None
-
+    acquired = False
     run_id: int | None = None
     found = 0
     new = 0
     item_errors: list[str] = []
     try:
+        acquired = bool(
+            lock_session.scalar(text("SELECT pg_try_advisory_lock(:key)"), {"key": lock_key})
+        )
+        if not acquired:
+            logger.warning(
+                "Scraper sync skipped because source lock is held", extra={"source_id": source_id}
+            )
+            return None
+
         with session_factory.begin() as session:
+            session.execute(
+                update(ScraperRun)
+                .where(ScraperRun.source_id == source_id, ScraperRun.status == "running")
+                .values(status="failed", error_text="interrupted", finished_at=datetime.now(UTC))
+            )
             run = ScraperRun(source_id=source_id)
             session.add(run)
             session.flush()
@@ -219,9 +275,23 @@ def run_scraper[ListingT, DetailT](
                 )
         raise
     finally:
-        lock_session.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
-        lock_session.commit()
-        lock_session.close()
+        try:
+            if acquired:
+                lock_session.execute(text("SELECT pg_advisory_unlock(:key)"), {"key": lock_key})
+                lock_session.commit()
+        except Exception:
+            logger.exception(
+                "Failed to release scraper source lock", extra={"source_id": source_id}
+            )
+            try:
+                lock_session.rollback()
+            except Exception:
+                logger.exception("Failed to rollback scraper lock session")
+        finally:
+            try:
+                lock_session.close()
+            except Exception:
+                logger.exception("Failed to close scraper lock session")
 
 
 def _upsert_hackathon(
@@ -236,6 +306,8 @@ def _upsert_hackathon(
             index_elements=[Hackathon.source_id, Hackathon.external_id],
             set_={"last_seen_at": func.now(), **values},
         )
+        # PostgreSQL marks inserted tuples with xmax=0, distinguishing inserts from updates.
+        # test_repeated_sync_upserts_one_hackathon_and_replaces_prizes guards this count.
         .returning(Hackathon.id, literal_column("(xmax = 0)").label("inserted"))
     )
     with session_factory.begin() as session:
@@ -255,3 +327,13 @@ def _source_lock_key(source_id: int) -> int:
 
 def _truncate_errors(errors: list[str]) -> str:
     return "; ".join(errors)[:_ERROR_TEXT_LIMIT]
+
+
+def _strip_nuls(value: object) -> object:
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, list):
+        return [_strip_nuls(item) for item in value]
+    if isinstance(value, dict):
+        return {_strip_nuls(key): _strip_nuls(item) for key, item in value.items()}
+    return value
