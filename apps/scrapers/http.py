@@ -67,13 +67,13 @@ class ScraperHttp:
             transport=transport,
         )
 
-    def get(self, url: str) -> httpx.Response:
+    def get(self, url: str, *, rate_group: str | None = None) -> httpx.Response:
         if urlsplit(url).hostname is None:
             raise ValueError(f"Invalid scraper URL: {url!r}")
 
         for attempt in range(self._max_attempts):
             try:
-                response, retry_after = self._request_with_redirects(url)
+                response, retry_after = self._request_with_redirects(url, rate_group=rate_group)
                 retryable = response.status_code == 429 or response.status_code >= 500
                 if retryable and attempt + 1 < self._max_attempts:
                     self._backoff(attempt, retry_after)
@@ -86,7 +86,9 @@ class ScraperHttp:
                 self._backoff(attempt)
         raise RuntimeError("HTTP retry loop ended unexpectedly")
 
-    def _request_with_redirects(self, url: str) -> tuple[httpx.Response, float | None]:
+    def _request_with_redirects(
+        self, url: str, *, rate_group: str | None = None
+    ) -> tuple[httpx.Response, float | None]:
         current_url = url
         original_host = urlsplit(url).hostname
         assert original_host is not None
@@ -94,7 +96,7 @@ class ScraperHttp:
             domain = urlsplit(current_url).hostname
             if domain is None:
                 raise ValueError(f"Invalid scraper URL: {current_url!r}")
-            self._wait_for_domain(domain)
+            self._wait_for_domain(rate_group if rate_group is not None else domain)
             with self._client.stream("GET", current_url) as response:
                 if response.is_redirect:
                     if redirect_count == _MAX_REDIRECTS:

@@ -162,6 +162,36 @@ def test_redirects_are_bounded_and_rate_limited_per_domain(
     client.close()
 
 
+def test_redirects_keep_the_explicit_rate_group(monkeypatch: pytest.MonkeyPatch) -> None:
+    limited_keys: list[str] = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "listing.devpost.com":
+            return httpx.Response(
+                302,
+                headers={"Location": "https://event.devpost.com/detail"},
+                request=request,
+            )
+        return httpx.Response(200, request=request)
+
+    monkeypatch.setattr(
+        ScraperHttp,
+        "_wait_for_domain",
+        lambda _self, key: limited_keys.append(key),
+    )
+    client = ScraperHttp(
+        transport=httpx.MockTransport(server),
+        rate_interval=0,
+        allowed_hosts={"listing.devpost.com", "event.devpost.com"},
+    )
+    assert (
+        client.get("https://listing.devpost.com/list", rate_group="devpost.com").status_code == 200
+    )
+    client.close()
+
+    assert limited_keys == ["devpost.com", "devpost.com"]
+
+
 @pytest.mark.parametrize(
     "allowed_hosts", [None, {"inside.example"}], ids=["same-host-default", "allowlist"]
 )
@@ -214,3 +244,61 @@ def test_domain_rate_limit_is_applied(monkeypatch: pytest.MonkeyPatch) -> None:
     client._wait_for_domain(domain)
     client.close()
     assert sleeps == [1.0]
+
+
+def test_rate_group_paces_different_subdomains_together(monkeypatch: pytest.MonkeyPatch) -> None:
+    from apps.scrapers import http as scraper_http
+
+    now = 100.0
+    sleeps: list[float] = []
+
+    def fake_sleep(delay: float) -> None:
+        nonlocal now
+        sleeps.append(delay)
+        now += delay
+
+    monkeypatch.setattr(scraper_http.time, "monotonic", lambda: now)
+    monkeypatch.setattr(scraper_http.time, "sleep", fake_sleep)
+
+    def server(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request)
+
+    group = f"devpost-{uuid.uuid4().hex}"
+    client = ScraperHttp(transport=httpx.MockTransport(server), rate_interval=1.0)
+    for host in ("one.devpost.com", "two.devpost.com", "three.devpost.com"):
+        assert client.get(f"https://{host}/event", rate_group=group).status_code == 200
+    client.close()
+
+    assert sleeps == [1.0, 1.0]
+
+
+def test_different_subdomains_keep_separate_pacing_without_rate_group(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from apps.scrapers import http as scraper_http
+
+    now = 100.0
+    sleeps: list[float] = []
+
+    def fake_sleep(delay: float) -> None:
+        nonlocal now
+        sleeps.append(delay)
+        now += delay
+
+    monkeypatch.setattr(scraper_http.time, "monotonic", lambda: now)
+    monkeypatch.setattr(scraper_http.time, "sleep", fake_sleep)
+
+    def server(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request)
+
+    suffix = uuid.uuid4().hex
+    client = ScraperHttp(transport=httpx.MockTransport(server), rate_interval=1.0)
+    for host in (
+        f"one-{suffix}.devpost.com",
+        f"two-{suffix}.devpost.com",
+        f"three-{suffix}.devpost.com",
+    ):
+        assert client.get(f"https://{host}/event").status_code == 200
+    client.close()
+
+    assert sleeps == []
