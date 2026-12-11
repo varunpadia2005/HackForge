@@ -2,10 +2,12 @@ from alembic import context
 from sqlalchemy import engine_from_config, pool
 
 from apps.api.app.config import get_settings
+from apps.api.app.db import models  # noqa: F401
+from apps.api.app.db.base import Base
 
 config = context.config
 config.set_main_option("sqlalchemy.url", get_settings().database_url.replace("%", "%%"))
-target_metadata = None
+target_metadata = Base.metadata
 
 
 def run_migrations_offline() -> None:
@@ -35,4 +37,3 @@ if context.is_offline_mode():
     run_migrations_offline()
 else:
     run_migrations_online()
-
