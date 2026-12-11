@@ -18,7 +18,7 @@ from apps.api.scripts.seed_sources import seed_sources
 @pytest.fixture
 def clean_postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Engine, str]]:
     url = make_url(get_settings().database_url).update_query_dict({"connect_timeout": "3"})
-    admin = create_engine(url.set(database="postgres"))
+    admin = create_engine(url)
     try:
         with admin.connect() as connection:
             connection.execute(text("SELECT 1"))
@@ -27,17 +27,17 @@ def clean_postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Engine, st
         if os.getenv("CI"):
             raise
         pytest.skip("PostgreSQL is required for migration integration tests")
-    database = f"hackforge_test_{uuid4().hex}"
-    quoted = admin.dialect.identifier_preparer.quote(database)
-    with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        connection.exec_driver_sql(f"CREATE DATABASE {quoted}")
-    test_url = url.set(database=database)
-    engine = create_engine(test_url)
-    monkeypatch.setenv("DATABASE_URL", str(test_url))
-    yield engine, str(test_url)
+    schema = f"hackforge_test_{uuid4().hex}"
+    quoted = admin.dialect.identifier_preparer.quote(schema)
+    with admin.begin() as connection:
+        connection.exec_driver_sql(f"CREATE SCHEMA {quoted}")
+    options = f"-c search_path={schema},public"
+    monkeypatch.setenv("PGOPTIONS", options)
+    engine = create_engine(url)
+    yield engine, str(url)
     engine.dispose()
-    with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
-        connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {quoted} WITH (FORCE)")
+    with admin.begin() as connection:
+        connection.exec_driver_sql(f"DROP SCHEMA IF EXISTS {quoted} CASCADE")
     admin.dispose()
 
 
