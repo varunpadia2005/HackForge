@@ -51,4 +51,3 @@ app.add_middleware(RequestIdMiddleware)
 def health() -> Response:
     logger.info("health endpoint handled")
     return Response()
-

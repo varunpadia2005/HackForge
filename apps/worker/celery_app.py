@@ -7,4 +7,3 @@ celery_app = Celery(
     broker=get_settings().redis_url,
     include=["apps.worker.tasks"],
 )
-
