@@ -11,7 +11,7 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from sqlalchemy import delete, func, text, update
+from sqlalchemy import delete, func, literal_column, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -236,7 +236,7 @@ def _upsert_hackathon(
             index_elements=[Hackathon.source_id, Hackathon.external_id],
             set_={"last_seen_at": func.now(), **values},
         )
-        .returning(Hackathon.id, text("(xmax = 0) AS inserted"))
+        .returning(Hackathon.id, literal_column("(xmax = 0)").label("inserted"))
     )
     with session_factory.begin() as session:
         result = session.execute(statement).one()
