@@ -1,12 +1,12 @@
 import os
-import subprocess
-import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import uuid4
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from sqlalchemy import Engine, create_engine, make_url, text
 from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
@@ -16,7 +16,7 @@ from apps.api.scripts.seed_sources import seed_sources
 
 
 @pytest.fixture
-def clean_postgres() -> Iterator[tuple[Engine, dict[str, str]]]:
+def clean_postgres(monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Engine, str]]:
     url = make_url(get_settings().database_url).update_query_dict({"connect_timeout": "3"})
     admin = create_engine(url.set(database="postgres"))
     try:
@@ -33,7 +33,8 @@ def clean_postgres() -> Iterator[tuple[Engine, dict[str, str]]]:
         connection.exec_driver_sql(f"CREATE DATABASE {quoted}")
     test_url = url.set(database=database)
     engine = create_engine(test_url)
-    yield engine, {**os.environ, "DATABASE_URL": str(test_url)}
+    monkeypatch.setenv("DATABASE_URL", str(test_url))
+    yield engine, str(test_url)
     engine.dispose()
     with admin.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
         connection.exec_driver_sql(f"DROP DATABASE IF EXISTS {quoted} WITH (FORCE)")
@@ -56,18 +57,14 @@ def reject_row(engine: Engine, table: str, values: dict[str, object]) -> None:
 
 
 def test_schema_migrations_and_constraints_on_clean_postgres(
-    clean_postgres: tuple[Engine, dict[str, str]],
+    clean_postgres: tuple[Engine, str],
 ) -> None:
-    engine, migration_env = clean_postgres
+    engine, database_url = clean_postgres
 
     def alembic(*args: str) -> None:
-        subprocess.run(
-            [sys.executable, "-m", "alembic", "-c", "apps/api/alembic.ini", *args],
-            check=True,
-            capture_output=True,
-            text=True,
-            env=migration_env,
-        )
+        config = Config("apps/api/alembic.ini")
+        config.set_main_option("sqlalchemy.url", database_url.replace("%", "%%"))
+        getattr(command, args[0])(config, *args[1:])
 
     def event(**fields: object) -> dict[str, object]:
         return {
