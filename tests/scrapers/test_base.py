@@ -172,7 +172,7 @@ def test_bad_item_is_skipped_and_run_succeeds(database: sessionmaker[Session]) -
     assert run.items_found == 3
     assert run.items_new == 1
     assert "detail failed for bad-detail" in (run.error_text or "")
-    assert "bad-validation" in (run.error_text or "")
+    assert "absolute http or https URL" in (run.error_text or "")
 
     with pytest.raises(RuntimeError, match="Every listed item failed"):
         run_scraper(FakeScraper(["only-bad"], failures={"only-bad"}), source_id(database), database)
