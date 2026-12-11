@@ -18,6 +18,7 @@ _DOMAIN_NEXT_REQUEST: dict[str, float] = {}
 _MAX_RESPONSE_BYTES = 5_000_000
 _MAX_ATTEMPTS = 4
 _MAX_REDIRECTS = 5
+_MAX_RETRY_AFTER_SECONDS = 60.0
 _RATE_INTERVAL_SECONDS = 1.0
 
 
@@ -25,7 +26,22 @@ class ResponseTooLargeError(ValueError):
     """Raised when a response exceeds the configured safety bound."""
 
 
+class RetryAfterTooLongError(ValueError):
+    """Raised when a server asks the client to wait beyond its retry limit."""
+
+
+class RedirectNotAllowedError(ValueError):
+    """Raised when a redirect changes scheme or targets a disallowed host."""
+
+
 class ScraperHttp:
+    """HTTP client for scrapers.
+
+    Redirects are limited to HTTP(S), and same-host by default; ``allowed_hosts``
+    explicitly permits redirects to other hosts.
+    Pacing is per-process; scraper tasks should run on a single-concurrency queue.
+    """
+
     def __init__(
         self,
         *,
@@ -33,11 +49,17 @@ class ScraperHttp:
         max_response_bytes: int = _MAX_RESPONSE_BYTES,
         max_attempts: int = _MAX_ATTEMPTS,
         rate_interval: float = _RATE_INTERVAL_SECONDS,
+        allowed_hosts: set[str] | frozenset[str] | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
         self._max_response_bytes = max_response_bytes
         self._max_attempts = max_attempts
         self._rate_interval = rate_interval
+        self._allowed_hosts = (
+            {host.rstrip(".").lower() for host in allowed_hosts}
+            if allowed_hosts is not None
+            else None
+        )
         self._client = httpx.Client(
             headers={"User-Agent": get_settings().scraper_user_agent},
             timeout=timeout,
@@ -58,7 +80,7 @@ class ScraperHttp:
                     continue
                 response.raise_for_status()
                 return response
-            except (httpx.TimeoutException, httpx.ConnectError):
+            except (httpx.TimeoutException, httpx.TransportError):
                 if attempt + 1 >= self._max_attempts:
                     raise
                 self._backoff(attempt)
@@ -66,6 +88,8 @@ class ScraperHttp:
 
     def _request_with_redirects(self, url: str) -> tuple[httpx.Response, float | None]:
         current_url = url
+        original_host = urlsplit(url).hostname
+        assert original_host is not None
         for redirect_count in range(_MAX_REDIRECTS + 1):
             domain = urlsplit(current_url).hostname
             if domain is None:
@@ -80,7 +104,24 @@ class ScraperHttp:
                     location = response.headers.get("Location")
                     if location is None:
                         response.raise_for_status()
-                    current_url = str(response.url.join(location))
+                    target = response.url.join(location)
+                    target_host = target.host
+                    if target.scheme not in {"http", "https"}:
+                        raise RedirectNotAllowedError(
+                            f"Redirect scheme must be http or https, got {target.scheme!r}"
+                        )
+                    if target_host is None:
+                        raise RedirectNotAllowedError("Redirect target must include a host")
+                    allowed_hosts = (
+                        self._allowed_hosts
+                        if self._allowed_hosts is not None
+                        else {original_host.rstrip(".").lower()}
+                    )
+                    if target_host.rstrip(".").lower() not in allowed_hosts:
+                        raise RedirectNotAllowedError(
+                            f"Redirect host {target_host!r} is not allowed"
+                        )
+                    current_url = str(target)
                     continue
 
                 if response.status_code == 429 or response.status_code >= 500:
@@ -135,7 +176,7 @@ class ScraperHttp:
         if value is None:
             return None
         try:
-            return max(0.0, float(value))
+            delay = max(0.0, float(value))
         except ValueError:
             try:
                 retry_at = parsedate_to_datetime(value)
@@ -143,7 +184,13 @@ class ScraperHttp:
                 return None
             if retry_at.tzinfo is None:
                 retry_at = retry_at.replace(tzinfo=UTC)
-            return max(0.0, (retry_at - datetime.now(UTC)).total_seconds())
+            delay = max(0.0, (retry_at - datetime.now(UTC)).total_seconds())
+        if delay > _MAX_RETRY_AFTER_SECONDS:
+            raise RetryAfterTooLongError(
+                f"Retry-After asks for {delay:.1f}s; maximum allowed is "
+                f"{_MAX_RETRY_AFTER_SECONDS:.0f}s"
+            )
+        return delay
 
     @staticmethod
     def _backoff(attempt: int, retry_after: float | None = None) -> None:
