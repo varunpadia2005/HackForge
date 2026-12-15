@@ -52,6 +52,11 @@ class Prize(ApiModel):
     is_approximate: bool = False
 
 
+class Sponsor(ApiModel):
+    name: str
+    url: str | None
+
+
 class Hackathon(ApiModel):
     id: int
     source_id: int
@@ -69,19 +74,21 @@ class Hackathon(ApiModel):
     team_max: int | None
     entry_fee_inr: float | None
     student_only: bool | None
+    # The read layer must normalize stored tracks JSON (dict or list) into a list of objects.
     tracks: list[dict[str, Any]] | None
     description: str | None
-    raw_hash: str | None
     first_seen_at: datetime
     last_seen_at: datetime
-    sponsors: list[str] | None
+    # The read layer must normalize stored sponsors JSON (dict or list) into Sponsor objects.
+    sponsors: list[Sponsor] | None
     judging_criteria: str | None
     participants_count: int | None
     winning_teams_count: int | None
     prizes: list[Prize]
-    cash_total_inr: float
-    non_cash_total_inr: float
-    legitimacy: Legitimacy
+    cash_total_inr: float | None
+    non_cash_total_inr: float | None
+    prize_pool_text: str | None
+    legitimacy: Legitimacy | None
     prize_per_team_estimate: float | None
     model_config = ConfigDict(
         extra="forbid",
@@ -108,10 +115,9 @@ class Hackathon(ApiModel):
                         {"name": "Clean energy", "problem_statement": "Improve grid flexibility."}
                     ],
                     "description": "Build practical climate technology.",
-                    "raw_hash": "sha256:ab12",
                     "first_seen_at": "2026-06-01T10:00:00Z",
                     "last_seen_at": "2026-06-02T10:00:00Z",
-                    "sponsors": ["SolarWorks"],
+                    "sponsors": [{"name": "SolarWorks", "url": None}],
                     "judging_criteria": "Impact, feasibility, and demo quality.",
                     "participants_count": 240,
                     "winning_teams_count": 3,
@@ -133,6 +139,7 @@ class Hackathon(ApiModel):
                     ],
                     "cash_total_inr": 100000,
                     "non_cash_total_inr": 25000,
+                    "prize_pool_text": None,
                     "legitimacy": {
                         "score": 85,
                         "rubric_version": "v1",
@@ -192,6 +199,8 @@ class MvpScope(ApiModel):
 
 class IdeaBlueprint(ApiModel):
     id: int
+    hackathon_id: int | None
+    hackathon_title: str | None
     title: str
     hook: str
     user_flow: list[str]
@@ -207,6 +216,8 @@ class IdeaBlueprint(ApiModel):
             "examples": [
                 {
                     "id": 501,
+                    "hackathon_id": 42,
+                    "hackathon_title": "Climate Build 2026",
                     "title": "GridFlex",
                     "hook": "Turn rooftop solar forecasts into a neighborhood battery schedule.",
                     "user_flow": [
@@ -260,7 +271,10 @@ class IdeaJobStatus(StrEnum):
 class IdeaJob(ApiModel):
     id: int
     hackathon_id: int | None
+    source_url: str | None
+    hackathon_title: str | None
     status: IdeaJobStatus
+    ideas: list[IdeaBlueprint] | None = Field(description="Results once the job succeeds.")
     error_message: str | None
     started_at: datetime | None
     finished_at: datetime | None
@@ -270,11 +284,27 @@ class IdeaJob(ApiModel):
                 {
                     "id": 8001,
                     "hackathon_id": 42,
+                    "source_url": None,
+                    "hackathon_title": "Climate Build 2026",
                     "status": "running",
+                    "ideas": None,
                     "error_message": None,
                     "started_at": "2026-06-02T10:00:00Z",
                     "finished_at": None,
-                }
+                },
+                {
+                    "id": 8002,
+                    "hackathon_id": None,
+                    "source_url": "https://climate-build.example.org",
+                    "hackathon_title": "Climate Build 2026",
+                    "status": "succeeded",
+                    "ideas": [
+                        {**IdeaBlueprint.model_json_schema()["examples"][0], "hackathon_id": None}
+                    ],
+                    "error_message": None,
+                    "started_at": "2026-06-02T10:00:00Z",
+                    "finished_at": "2026-06-02T10:01:00Z",
+                },
             ]
         }
     )

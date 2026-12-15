@@ -45,6 +45,7 @@ def list_hackathons(
     min_cash_prize: float | None = Query(default=None, ge=0),
     min_score: int | None = Query(default=None, ge=0, le=100),
     deadline_before: datetime | None = None,
+    include_closed: bool = False,
     q: str | None = Query(default=None, description="Text query"),
     sort: Literal["score", "deadline", "cash_prize"] = "score",
     cursor: str | None = Query(default=None, description="Opaque pagination cursor"),
