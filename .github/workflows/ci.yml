@@ -6,6 +6,31 @@ on:
   pull_request:
 
 jobs:
+  compose-smoke:
+    runs-on: ubuntu-latest
+    env:
+      POSTGRES_DB: hackforge
+      POSTGRES_USER: hackforge
+      POSTGRES_PASSWORD: hackforge
+      POSTGRES_PORT: 5432
+      REDIS_PORT: 6379
+      API_PORT: 8000
+      WEB_PORT: 3000
+      WEB_ORIGIN: http://localhost:3000
+      APP_ENV: development
+      LOG_LEVEL: INFO
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up --build --wait --wait-timeout 180 postgres redis api
+      - name: Assert API health and request ID
+        shell: bash
+        run: |
+          status=$(curl --silent --show-error --dump-header /tmp/api-headers --output /tmp/api-body --write-out '%{http_code}' http://localhost:8000/health)
+          test "$status" = "200"
+          grep -Eiq '^x-request-id: [^[:space:]]+' /tmp/api-headers
+      - if: always()
+        run: docker compose down -v
+
   quality:
     runs-on: ubuntu-latest
     services:
